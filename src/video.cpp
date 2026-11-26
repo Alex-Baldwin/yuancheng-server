@@ -513,6 +513,36 @@ namespace video {
     }
 
     /**
+     * @brief Apply a runtime bitrate change to the underlying FFmpeg encoder.
+     *
+     * @param kbps New target bitrate in kilobits per second.
+     */
+    void set_bitrate(int kbps) override {
+      if (!avcodec_ctx || kbps <= 0) {
+        return;
+      }
+
+      auto &ctx = avcodec_ctx;
+      const int64_t bits = static_cast<int64_t>(kbps) * 1000;
+
+      // FFmpeg picks these up on the next avcodec_send_frame() when the encoder
+      // advertises AV_CODEC_CAP_ENCODER_RECONFIGURE (nvenc does).
+      ctx->bit_rate = bits;
+      ctx->rc_max_rate = bits;
+      ctx->rc_buffer_size = static_cast<int>(bits * 2);
+
+      if (ctx->codec && !(ctx->codec->capabilities & AV_CODEC_CAP_ENCODER_RECONFIGURE)) {
+        BOOST_LOG(warning) << "Encoder does not support runtime reconfiguration; bitrate change will not take effect"sv;
+      }
+      else {
+        BOOST_LOG(info) << "Encoder bitrate changed at runtime to "sv << kbps << " kbps"sv;
+      }
+
+      // Force a keyframe so the new rate takes effect immediately.
+      request_idr_frame();
+    }
+
+    /**
      * @brief Mark the frame as a request for a normal inter frame.
      */
     void request_normal_frame() override {
@@ -2745,6 +2775,7 @@ namespace video {
     auto shutdown_event = mail->event<bool>(mail::shutdown);
     auto packets = mail::man->queue<packet_t>(mail::video_packets);
     auto idr_events = mail->event<bool>(mail::idr);
+    auto bitrate_events = mail->event<int>(mail::bitrate);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
 
     {
@@ -2764,6 +2795,12 @@ namespace video {
       while (invalidate_ref_frames_events->peek()) {
         if (auto frames = invalidate_ref_frames_events->pop(0ms)) {
           session->invalidate_ref_frames(frames->first, frames->second);
+        }
+      }
+
+      while (bitrate_events->peek()) {
+        if (auto kbps = bitrate_events->pop(0ms)) {
+          session->set_bitrate(*kbps);
         }
       }
 

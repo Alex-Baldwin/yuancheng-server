@@ -51,8 +51,9 @@ constexpr int IDX_SET_MOTION_EVENT = 13;  ///< Control-stream message index for 
 constexpr int IDX_SET_RGB_LED = 14;  ///< Control-stream message index for set rgb led.
 constexpr int IDX_SET_ADAPTIVE_TRIGGERS = 15;  ///< Control-stream message index for set adaptive triggers.
 constexpr int IDX_SET_PLAYER_LEDS = 16;  ///< Control-stream message index for set player indicator LEDs.
+constexpr int IDX_SET_BITRATE = 17;  ///< Control-stream message index for runtime bitrate change (Sunshine extension).
 
-static const std::array<short, 17> packetTypes = {
+static const std::array<short, 18> packetTypes = {
   0x0305,  // Start A
   0x0307,  // Start B
   0x0301,  // Invalidate reference frames
@@ -70,6 +71,7 @@ static const std::array<short, 17> packetTypes = {
   0x5502,  // Set RGB LED (Sunshine protocol extension)
   0x5503,  // Set Adaptive triggers (Sunshine protocol extension)
   0x5504,  // Set player indicator LEDs (Sunshine protocol extension)
+  0x5505,  // Set bitrate (Sunshine protocol extension)
 };
 
 namespace asio = boost::asio;
@@ -524,6 +526,8 @@ namespace stream {
 
       safe::mail_raw_t::event_t<bool> idr_events;  ///< Event requesting an instantaneous decoder refresh frame.
       safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;  ///< Event carrying the reference-frame range to invalidate.
+
+      safe::mail_raw_t::event_t<int> bitrate_events;  ///< Event carrying a runtime bitrate change request (kbps).
 
       std::unique_ptr<platf::deinit_t> qos;  ///< Lifetime guard for video-socket QoS configuration.
     } video;  ///< Video worker thread state for the active stream.
@@ -1222,6 +1226,27 @@ namespace stream {
       BOOST_LOG(debug) << "type [IDX_REQUEST_IDR_FRAME]"sv;
 
       session->video.idr_events->raise(true);
+    });
+
+    server->map(packetTypes[IDX_SET_BITRATE], [&](session_t *session, const std::string_view &payload) {
+      if (payload.size() < sizeof(std::uint32_t)) {
+        BOOST_LOG(warning) << "type [IDX_SET_BITRATE] payload too short ["sv << payload.size() << "]"sv;
+        return;
+      }
+
+      // Little-endian uint32 bitrate in kbps, sent by patched clients.
+      const auto *bytes = reinterpret_cast<const std::uint8_t *>(payload.data());
+      const std::uint32_t kbps =
+        static_cast<std::uint32_t>(bytes[0]) |
+        (static_cast<std::uint32_t>(bytes[1]) << 8) |
+        (static_cast<std::uint32_t>(bytes[2]) << 16) |
+        (static_cast<std::uint32_t>(bytes[3]) << 24);
+
+      BOOST_LOG(info) << "type [IDX_SET_BITRATE] requested ["sv << kbps << " kbps]"sv;
+
+      if (session->video.bitrate_events) {
+        session->video.bitrate_events->raise(static_cast<int>(kbps));
+      }
     });
 
     server->map(packetTypes[IDX_INVALIDATE_REF_FRAMES], [&](session_t *session, const std::string_view &payload) {
@@ -2409,6 +2434,7 @@ namespace stream {
       };
 
       session->video.idr_events = mail->event<bool>(mail::idr);
+      session->video.bitrate_events = mail->event<int>(mail::bitrate);
       session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
       session->video.lowseq = 0;
       session->video.ping_payload = launch_session.av_ping_payload;

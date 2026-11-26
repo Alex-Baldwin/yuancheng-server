@@ -540,6 +540,15 @@ namespace video {
     virtual void request_idr_frame() = 0;
 
     /**
+     * @brief Request a runtime change of the encoder target bitrate.
+     *
+     * @param kbps New target bitrate in kilobits per second.
+     */
+    virtual void set_bitrate(int kbps) {
+      (void) kbps;
+    }
+
+    /**
      * @brief Mark the frame as a request for a normal inter frame.
      */
     virtual void request_normal_frame() = 0;
