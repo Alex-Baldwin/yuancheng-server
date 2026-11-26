@@ -7,6 +7,8 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <chrono>
+#include <cstdlib>
 #include <deque>
 #include <list>
 #include <thread>
@@ -518,20 +520,28 @@ namespace video {
      * @param kbps New target bitrate in kilobits per second.
      */
     void set_bitrate(int kbps) override {
-      if (!avcodec_ctx || kbps <= 0) {
+      if (!avcodec_ctx || kbps <= 0 || kbps == last_bitrate) {
         return;
       }
+
+      last_bitrate = kbps;
 
       auto &ctx = avcodec_ctx;
       const int64_t bits = static_cast<int64_t>(kbps) * 1000;
 
-      // FFmpeg picks these up on the next avcodec_send_frame() when the encoder
-      // advertises AV_CODEC_CAP_ENCODER_RECONFIGURE (nvenc does).
+      // FFmpeg's nvenc wrapper compares these fields against the values baked
+      // into the encoder at init time and calls nvEncReconfigureEncoder() on
+      // the next avcodec_send_frame() if they differ (libavcodec/nvenc.c).
+      //
+      // rc_buffer_size is intentionally left untouched: Sunshine initializes it
+      // to bitrate / framerate (one frame of VBV), and scaling it together with
+      // the target bitrate changes the rate-control behaviour instead of just
+      // the target rate.
       ctx->bit_rate = bits;
       ctx->rc_max_rate = bits;
-      ctx->rc_buffer_size = static_cast<int>(bits * 2);
 
-      BOOST_LOG(info) << "Encoder bitrate changed at runtime to "sv << kbps << " kbps"sv;
+      BOOST_LOG(info) << "[BR] requested="sv << kbps << " kbps, applied="sv
+                      << (bits / 1000) << " kbps"sv;
 
       // Force a keyframe so the new rate takes effect immediately.
       request_idr_frame();
@@ -571,6 +581,8 @@ namespace video {
     int inject;  ///< Number of upcoming IDR frames that should receive rewritten parameter sets.
 
     frame_timestamp_queue_t frame_timestamps;  ///< Capture timestamps of in-flight frames keyed by pts, awaiting their encoded packets.
+
+    int last_bitrate = -1;  ///< Last requested bitrate in kbps, used to skip redundant reconfigures.
   };
 
   /**
@@ -2122,6 +2134,19 @@ namespace video {
         return ret;
       }
 
+      // TEMP self-test hook (remove before merge): report the encoder's actual
+      // output rate over a 5 second window, independent of the network path.
+      static auto stat_window_start = std::chrono::steady_clock::now();
+      static std::uint64_t stat_bytes = 0;
+      stat_bytes += static_cast<std::uint64_t>(av_packet->size);
+      if (const auto stat_now = std::chrono::steady_clock::now(); stat_now - stat_window_start >= std::chrono::seconds(5)) {
+        const double secs = std::chrono::duration<double>(stat_now - stat_window_start).count();
+        BOOST_LOG(warning) << "[BR-SELFTEST] encoder output "
+                           << static_cast<int>(stat_bytes * 8 / 1000.0 / secs) << " kbps"sv;
+        stat_bytes = 0;
+        stat_window_start = stat_now;
+      }
+
       if (av_packet->flags & AV_PKT_FLAG_KEY) {
         BOOST_LOG(debug) << "Frame "sv << frame_nr << ": IDR Keyframe (AV_FRAME_FLAG_KEY)"sv;
       }
@@ -2773,6 +2798,14 @@ namespace video {
     auto bitrate_events = mail->event<int>(mail::bitrate);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
 
+    // TEMP self-test hook (remove before merge): SUNSHINE_BITRATE_SELFTEST=<seconds>
+    // alternates the target bitrate so the runtime reconfiguration path can be
+    // exercised without a patched client.
+    const char *selftest_env = std::getenv("SUNSHINE_BITRATE_SELFTEST");
+    const int selftest_period_s = selftest_env ? std::atoi(selftest_env) : 0;
+    auto selftest_next = std::chrono::steady_clock::now() + std::chrono::seconds(selftest_period_s);
+    bool selftest_high = true;
+
     {
       // Load a dummy image into the AVFrame to ensure we have something to encode
       // even if we timeout waiting on the first frame. This is a relatively large
@@ -2797,6 +2830,15 @@ namespace video {
         if (auto kbps = bitrate_events->pop(0ms)) {
           session->set_bitrate(*kbps);
         }
+      }
+
+      // TEMP self-test hook (remove before merge).
+      if (selftest_period_s > 0 && std::chrono::steady_clock::now() >= selftest_next) {
+        const int selftest_kbps = selftest_high ? 5000 : 2500;
+        selftest_high = !selftest_high;
+        BOOST_LOG(warning) << "[BR-SELFTEST] switching to "sv << selftest_kbps << " kbps"sv;
+        session->set_bitrate(selftest_kbps);
+        selftest_next = std::chrono::steady_clock::now() + std::chrono::seconds(selftest_period_s);
       }
 
       if (idr_events->peek()) {
