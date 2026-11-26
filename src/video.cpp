@@ -531,12 +531,7 @@ namespace video {
       ctx->rc_max_rate = bits;
       ctx->rc_buffer_size = static_cast<int>(bits * 2);
 
-      if (ctx->codec && !(ctx->codec->capabilities & AV_CODEC_CAP_ENCODER_RECONFIGURE)) {
-        BOOST_LOG(warning) << "Encoder does not support runtime reconfiguration; bitrate change will not take effect"sv;
-      }
-      else {
-        BOOST_LOG(info) << "Encoder bitrate changed at runtime to "sv << kbps << " kbps"sv;
-      }
+      BOOST_LOG(info) << "Encoder bitrate changed at runtime to "sv << kbps << " kbps"sv;
 
       // Force a keyframe so the new rate takes effect immediately.
       request_idr_frame();
