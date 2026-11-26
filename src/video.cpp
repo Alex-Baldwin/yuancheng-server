@@ -643,6 +643,26 @@ namespace video {
     }
 
     /**
+     * @brief Apply a runtime bitrate change to the underlying NVENC encoder.
+     *
+     * @param kbps New target bitrate in kilobits per second.
+     */
+    void set_bitrate(int kbps) override {
+      if (!device || !device->nvenc || kbps <= 0 || kbps == last_bitrate) {
+        return;
+      }
+
+      last_bitrate = kbps;
+
+      if (!device->nvenc->set_bitrate(static_cast<std::uint32_t>(kbps))) {
+        BOOST_LOG(error) << "[BR] apply failed, requested="sv << kbps << " kbps"sv;
+        return;
+      }
+
+      BOOST_LOG(info) << "[BR] requested="sv << kbps << " kbps, applied="sv << kbps << " kbps"sv;
+    }
+
+    /**
      * @brief Submit the next frame to NVENC and return the encoded payload.
      *
      * @param frame_index Monotonic frame index assigned by the video pipeline.
@@ -661,6 +681,7 @@ namespace video {
   private:
     std::unique_ptr<platf::nvenc_encode_device_t> device;
     bool force_idr = false;
+    int last_bitrate = -1;  ///< Last requested bitrate in kbps, used to skip redundant reconfigures.
   };
 
   /**

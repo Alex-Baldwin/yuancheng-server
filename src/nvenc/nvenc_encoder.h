@@ -70,6 +70,14 @@ namespace nvenc {
      * @return `true` on success, `false` on error.
      */
     virtual bool invalidate_ref_frames(std::uint64_t first_frame, std::uint64_t last_frame) = 0;
+
+    /**
+     * @brief Change the target bitrate of an existing encoder session.
+     *
+     * @param kbps New target bitrate in kilobits per second.
+     * @return `true` on success, `false` if the driver rejected the reconfiguration.
+     */
+    virtual bool set_bitrate(std::uint32_t kbps) = 0;
   };
 
 }  // namespace nvenc

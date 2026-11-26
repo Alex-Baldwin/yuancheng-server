@@ -92,6 +92,14 @@ namespace NVENC_NAMESPACE {
      */
     bool invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) override;
 
+    /**
+     * @brief Change the target bitrate of an existing encoder session.
+     *
+     * @param kbps New target bitrate in kilobits per second.
+     * @return `true` on success, `false` if the driver rejected the reconfiguration.
+     */
+    bool set_bitrate(std::uint32_t kbps) override;
+
   protected:
     /**
      * @brief Required. Used for loading NvEnc library and setting `nvenc` variable with `NvEncodeAPICreateInstance()`.
@@ -148,6 +156,16 @@ namespace NVENC_NAMESPACE {
     } encoder_params;  ///< Current encoder dimensions, pixel format, and reference-frame settings.
 
     std::string last_nvenc_error_string;  ///< Last NVENC error string.
+
+    /**
+     * @brief Initialization parameters captured at create time.
+     *
+     * Kept so `nvEncReconfigureEncoder()` can be called without tearing the
+     * encoder down. `encodeConfig` is re-pointed at `reconfig_encode_config`.
+     */
+    NV_ENC_INITIALIZE_PARAMS reconfig_init_params {};
+
+    NV_ENC_CONFIG reconfig_encode_config {};  ///< Encoder configuration captured at create time.
 
     // Derived classes set these variables
     std::variant<ID3D11Device *, CUctx_st *> device {static_cast<ID3D11Device *>(nullptr)};  ///< Native D3D11 device or CUDA context, set by the derived backend.

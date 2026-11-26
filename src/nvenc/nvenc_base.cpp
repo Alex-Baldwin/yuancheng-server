@@ -671,6 +671,12 @@ namespace NVENC_NAMESPACE {
       return false;
     }
 
+    // Retain the initialization parameters so runtime bitrate changes can be
+    // applied through nvEncReconfigureEncoder() without recreating the session.
+    reconfig_encode_config = enc_config;
+    reconfig_init_params = init_params;
+    reconfig_init_params.encodeConfig = &reconfig_encode_config;
+
     auto frame_size_format = stat_trackers::two_digits_after_decimal();
     BOOST_LOG(debug) << "NvEnc: requested encoded frame size "
                      << frame_size_format % (client_config.bitrate / 8. / client_config.framerate) << " kB";
@@ -830,6 +836,41 @@ namespace NVENC_NAMESPACE {
       }
     }
 
+    return true;
+  }
+
+  bool nvenc_base::set_bitrate(std::uint32_t kbps) {
+    if (!encoder || !nvenc || kbps == 0) {
+      return false;
+    }
+
+    // Keep the conversion below in uint32 range (1 Gbps ceiling).
+    if (kbps > 1000000) {
+      BOOST_LOG(warning) << "NvEnc: refusing unreasonable bitrate " << kbps << " kbps";
+      return false;
+    }
+
+    const std::uint32_t bits_per_second = kbps * 1000;
+
+    reconfig_encode_config.rcParams.averageBitRate = bits_per_second;
+    reconfig_encode_config.rcParams.maxBitRate = bits_per_second;
+
+    NV_ENC_RECONFIGURE_PARAMS params = {};
+    params.version = NV_ENC_RECONFIGURE_PARAMS_VER;
+    params.reInitEncodeParams = reconfig_init_params;
+    params.reInitEncodeParams.encodeConfig = &reconfig_encode_config;
+
+    // A reset is required for rate-control changes to take effect, and it
+    // implies a new IDR frame. Both cost one frame of latency once.
+    params.resetEncoder = 1;
+    params.forceIDR = 1;
+
+    if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &params))) {
+      BOOST_LOG(error) << "NvEnc: NvEncReconfigureEncoder() to " << kbps << " kbps failed: " << last_nvenc_error_string;
+      return false;
+    }
+
+    BOOST_LOG(info) << "NvEnc: reconfigured to " << kbps << " kbps";
     return true;
   }
 
