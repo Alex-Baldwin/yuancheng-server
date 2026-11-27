@@ -257,7 +257,10 @@ namespace NVENC_NAMESPACE {
   ) {
     enc_config.gopLength = NVENC_INFINITE_GOPLENGTH;
     enc_config.frameIntervalP = 1;
-    enc_config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
+    // VBR instead of CBR: with CBR and a one-frame VBV the encoder keeps
+    // re-tuning QP to hit the target rate, which makes a static desktop pulse
+    // between sharp and blurry. VBR lets the rate fall when nothing moves.
+    enc_config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
     enc_config.rcParams.zeroReorderDelay = 1;
     enc_config.rcParams.enableLookahead = 0;
     enc_config.rcParams.lowDelayKeyFrameScale = 1;
@@ -272,9 +275,16 @@ namespace NVENC_NAMESPACE {
     }
 
     enc_config.rcParams.enableAQ = config.adaptive_quantization;
-    enc_config.rcParams.averageBitRate = client_config.bitrate * 1000;
+    const auto target_bitrate = static_cast<std::uint32_t>(client_config.bitrate) * 1000U;
+    enc_config.rcParams.averageBitRate = target_bitrate;
+    // VBR needs a ceiling or the peak is unbounded. 1.2x keeps a static desktop
+    // cheap while still allowing a short burst on scene changes.
+    enc_config.rcParams.maxBitRate =
+      static_cast<std::uint32_t>(static_cast<std::uint64_t>(target_bitrate) * 12U / 10U);
     if (get_encoder_cap(encode_guid, NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE)) {
-      enc_config.rcParams.vbvBufferSize = client_config.bitrate * 1000 / client_config.framerate;
+      // Half a second of buffer instead of one frame: lets the encoder borrow
+      // budget across frames instead of re-quantising every single one.
+      enc_config.rcParams.vbvBufferSize = target_bitrate / 2U;
       if (config.vbv_percentage_increase > 0) {
         enc_config.rcParams.vbvBufferSize += enc_config.rcParams.vbvBufferSize * config.vbv_percentage_increase / 100;
       }
@@ -853,7 +863,13 @@ namespace NVENC_NAMESPACE {
     const std::uint32_t bits_per_second = kbps * 1000;
 
     reconfig_encode_config.rcParams.averageBitRate = bits_per_second;
-    reconfig_encode_config.rcParams.maxBitRate = bits_per_second;
+    reconfig_encode_config.rcParams.maxBitRate =
+      static_cast<std::uint32_t>(static_cast<std::uint64_t>(bits_per_second) * 12U / 10U);
+    // Keep the VBV at half a second of the new rate so a bitrate change does not
+    // silently change how much budget the encoder can borrow across frames.
+    if (reconfig_encode_config.rcParams.vbvBufferSize > 0) {
+      reconfig_encode_config.rcParams.vbvBufferSize = bits_per_second / 2U;
+    }
 
     NV_ENC_RECONFIGURE_PARAMS params = {};
     params.version = NV_ENC_RECONFIGURE_PARAMS_VER;
