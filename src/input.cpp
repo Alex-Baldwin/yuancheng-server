@@ -986,8 +986,8 @@ namespace input {
      */
     if (button == BUTTON_LEFT && release && !input->mouse_left_button_timeout) {
       auto f = [input, release]() {
-        if (auto left_released = mouse_press[BUTTON_LEFT]; left_released) {
-          // Already released left button
+        // A right click may have already completed this pending release.
+        if (!input->mouse_left_button_timeout) {
           return;
         }
         platf::button_mouse(platf_input, BUTTON_LEFT, release);
@@ -1004,6 +1004,13 @@ namespace input {
       button == BUTTON_RIGHT && !release &&
       input->mouse_left_button_timeout > DISABLE_LEFT_BUTTON_DELAY
     ) {
+      // Complete the pending left release before the right click. Leaving it
+      // pending lets the delayed task bail out, which leaves the left button
+      // stuck in the pressed state and swallows every later left click.
+      platf::button_mouse(platf_input, BUTTON_LEFT, true);
+      mouse_press[BUTTON_LEFT] = false;
+      input->mouse_left_button_timeout = nullptr;
+
       platf::button_mouse(platf_input, BUTTON_RIGHT, false);
       platf::button_mouse(platf_input, BUTTON_RIGHT, true);
 
