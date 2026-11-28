@@ -336,16 +336,19 @@ namespace NVENC_NAMESPACE {
       configure_vui(format_config.hevcVUIParameters);
     }
 
-    if (client_config.enableIntraRefresh != 1) {
-      return;
-    }
+    // Always refresh progressively instead of waiting for the client to ask.
+    // Without it a lost P-frame stalls the decoder until the next IDR, and on
+    // an infinite GOP that can freeze the picture for seconds. Refreshing one
+    // frame's worth per frame heals the image within a second at a fraction of
+    // the cost of a full IDR.
     if (!get_encoder_cap(encode_guid, NV_ENC_CAPS_SUPPORT_INTRA_REFRESH)) {
-      BOOST_LOG(error) << "NvEnc: Client asked for intra-refresh but the encoder does not support intra-refresh";
+      BOOST_LOG(warning) << "NvEnc: encoder does not support intra-refresh";
       return;
     }
+    const auto refresh_period = client_config.framerate > 0 ? client_config.framerate : 60;
     format_config.enableIntraRefresh = 1;
-    format_config.intraRefreshPeriod = 300;
-    format_config.intraRefreshCnt = 299;
+    format_config.intraRefreshPeriod = refresh_period;
+    format_config.intraRefreshCnt = refresh_period - 1;
     if constexpr (requires { format_config.outputRecoveryPointSEI; }) {
       format_config.outputRecoveryPointSEI = 1;
     }
