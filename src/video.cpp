@@ -2817,6 +2817,11 @@ namespace video {
     auto packets = mail::man->queue<packet_t>(mail::video_packets);
     auto idr_events = mail->event<bool>(mail::idr);
     auto bitrate_events = mail->event<int>(mail::bitrate);
+    auto fps_events = mail->event<int>(mail::fps);
+
+    // 0 disables the cap. Set from the 0x5508 control message.
+    int frame_rate_cap = 0;
+    std::optional<std::chrono::steady_clock::time_point> last_encode_at;
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
 
     // TEMP self-test hook (remove before merge): SUNSHINE_BITRATE_SELFTEST=<seconds>
@@ -2853,6 +2858,17 @@ namespace video {
         }
       }
 
+      while (fps_events->peek()) {
+        if (auto fps = fps_events->pop(0ms)) {
+          // 0 means "no cap". A cap equal to the stream frame rate is a no-op,
+          // so normalise it away to keep the drop test below from running at
+          // all in the common case.
+          frame_rate_cap = (*fps > 0 && *fps < config.framerate) ? *fps : 0;
+          BOOST_LOG(info) << "[FPS] cap requested ["sv << *fps << " fps], effective ["sv
+                          << frame_rate_cap << " fps, 0 = uncapped]"sv;
+        }
+      }
+
       // TEMP self-test hook (remove before merge).
       if (selftest_period_s > 0 && std::chrono::steady_clock::now() >= selftest_next) {
         const int selftest_kbps = selftest_high ? 5000 : 2500;
@@ -2877,6 +2893,24 @@ namespace video {
       if (!requested_idr_frame || images->peek()) {
         if (auto img = images->pop(max_frametime)) {
           frame_timestamp = img->frame_timestamp;
+
+          // Frame rate cap. NVENC derives each frame's budget from the
+          // timestamps it is handed, so thinning the input is what actually
+          // lowers the encoded frame rate; reconfiguring the encoder alone
+          // would just hand the same number of frames a smaller budget. A
+          // dropped frame never reaches convert() or the encoder at all, and
+          // the excess simply ages out of the image queue.
+          //
+          // An IDR request always gets through: skipping it would leave the
+          // client waiting for a keyframe it was promised.
+          if (frame_rate_cap > 0 && !requested_idr_frame) {
+            auto now = std::chrono::steady_clock::now();
+            if (last_encode_at && (now - *last_encode_at) < std::chrono::microseconds(1000000 / frame_rate_cap)) {
+              continue;
+            }
+            last_encode_at = now;
+          }
+
           if (session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
             return;

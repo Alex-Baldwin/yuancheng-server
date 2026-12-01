@@ -57,6 +57,7 @@ namespace mail {
   MAIL(touch_port);  ///< Touch port.
   MAIL(idr);  ///< IDR.
   MAIL(bitrate);  ///< Runtime bitrate change request (kbps).
+  MAIL(fps);  ///< Runtime frame rate cap request (fps).
   MAIL(invalidate_ref_frames);  ///< Invalidate ref frames.
   MAIL(gamepad_feedback);  ///< Gamepad feedback.
   MAIL(hdr);  ///< HDR.
